@@ -175,20 +175,37 @@ async def sendblue_webhook(request: Request, background_tasks: BackgroundTasks):
         data = await request.json()
         logger.info(f"Received Webhook: {data}")
         
-        # Check if it's an inbound message (from user)
-        # SendBlue structure for webhook might vary, but typically it sends the message object.
-        # Based on docs, valid keys: content, from_number, number, is_outbound
+        # --- CIRCUIT BREAKERS (Prevent Loops) ---
         
+        # 1. Check for Outbound flag (SendBlue echoing our own sent message)
         is_outbound = data.get("is_outbound")
         if is_outbound is True:
-            # We ignore our own outbound messages if the webhook echoes them
             return {"status": "ignored_outbound"}
-            
-        from_number = data.get("from_number")
+
+        from_number = data.get("from_number")  # The person texting us
         content = data.get("content")
         
         if not from_number or not content:
             return {"status": "ignored_no_data"}
+            
+        # 2. Strict Self-Check (If from_number is OUR number, ignore)
+        # Note: Clean the number string to be safe (remove + or whitespace if comparing)
+        if from_number == SENDBLUE_NUMBER: 
+             return {"status": "ignored_self_echo"}
+
+        # 3. System Message Filter (The "Killer" Fix)
+        # Block known carrier/system messages that look like user text
+        IGNORED_PHRASES = [
+            "verified with Sendblue",
+            "reply STOP",
+            "service access denied",
+            "message not delivered"
+        ]
+        if any(phrase.lower() in content.lower() for phrase in IGNORED_PHRASES):
+            logger.warning(f"Ignored System Message from {from_number}: {content}")
+            return {"status": "ignored_system_message"}
+
+        # --- END CIRCUIT BREAKERS ---
 
         # 1. Update History with User's message
         # Check if session exists; if not, initiate it
